@@ -1,0 +1,80 @@
+--- a/player/loadfile.c
++++ b/player/loadfile.c
+@@ -740,6 +740,16 @@
+ 
+     if (type == STREAM_VIDEO && order == 0) {
+         reinit_video_chain(mpctx);
++        // Video synchronization already discards frames before the audio clock.
++        // Let the decoder skip non-reference preroll, as for an accurate seek,
++        // while leaving the playing audio track and its queue alone.
++        if (!current && track && track->dec && track->demuxer &&
++            bstr_startswith0(bstr0(track->demuxer->filename), "biliring://") &&
++            mpctx->audio_status == STATUS_PLAYING &&
++            !mpctx->paused && mpctx->play_dir > 0 && mpctx->opts->hr_seek_framedrop &&
++            mpctx->playback_pts != MP_NOPTS_VALUE) {
++            mp_decoder_wrapper_set_start_pts(track->dec, mpctx->playback_pts, true);
++        }
+     } else if (type == STREAM_AUDIO && order == 0) {
+         reinit_audio_chain(mpctx);
+     } else if (type == STREAM_SUB && order >= 0 && order <= 2) {
+--- a/player/playloop.c
++++ b/player/playloop.c
+@@ -431,7 +431,7 @@
+             struct track *track = mpctx->tracks[n];
+             struct mp_decoder_wrapper *dec = track->dec;
+             if (dec && hrseek_framedrop)
+-                mp_decoder_wrapper_set_start_pts(dec, mpctx->hrseek_pts);
++                mp_decoder_wrapper_set_start_pts(dec, mpctx->hrseek_pts, false);
+         }
+     }
+ 
+--- a/filters/f_decoder_wrapper.c
++++ b/filters/f_decoder_wrapper.c
+@@ -197,6 +197,7 @@
+     double fps;
+ 
+     double start_pts;
++    bool discard_preroll;
+     double start, end;
+     struct demux_packet *new_segment;
+     struct mp_frame packet;
+@@ -731,6 +732,13 @@
+             demuxer_feed_caption(p->header, ccpkt);
+         }
+ 
++        // During an audio-only live track restart the preroll cannot be shown.
++        // Release it before the video filters and their hardware frame queue.
++        if (p->discard_preroll && p->start_pts != MP_NOPTS_VALUE &&
++            mpi->pts != MP_NOPTS_VALUE && mpi->pts < p->start_pts - .005) {
++            mp_frame_unref(frame);
++            goto done;
++        }
+         // Stop hr-seek logic.
+         if (mpi->pts == MP_NOPTS_VALUE || mpi->pts >= p->start_pts)
+             p->start_pts = MP_NOPTS_VALUE;
+@@ -861,10 +869,12 @@
+     }
+ }
+ 
+-void mp_decoder_wrapper_set_start_pts(struct mp_decoder_wrapper *d, double pts)
++void mp_decoder_wrapper_set_start_pts(struct mp_decoder_wrapper *d, double pts,
++                                      bool discard_preroll)
+ {
+     struct priv *p = d->f->priv;
+     p->start_pts = pts;
++    p->discard_preroll = discard_preroll;
+ }
+ 
+ static bool is_new_segment(struct priv *p, struct mp_frame frame)
+--- a/filters/f_decoder_wrapper.h
++++ b/filters/f_decoder_wrapper.h
+@@ -65,7 +65,8 @@
+ 
+ // For precise seeking: if possible, try to drop frames up until the given PTS.
+ // This is automatically unset if the target is reached, or on reset.
+-void mp_decoder_wrapper_set_start_pts(struct mp_decoder_wrapper *d, double pts);
++void mp_decoder_wrapper_set_start_pts(struct mp_decoder_wrapper *d, double pts,
++                                      bool discard_preroll);
+ 
+ enum dec_ctrl {
+     VDCTRL_FORCE_HWDEC_FALLBACK, // force software decoding fallback

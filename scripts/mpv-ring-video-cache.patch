@@ -1,0 +1,179 @@
+--- a/demux/demux.c
++++ b/demux/demux.c
+@@ -371,6 +371,10 @@
+ 
+     // demuxer state
+     bool selected;          // user wants packets from this stream
++    // Audio-only biliring playback retains compressed packets, without a decoder.
++    bool hold_video;
++    struct demux_packet *held_head, *held_tail, *held_key;
++    size_t held_bytes;
+     bool eager;             // try to keep at least 1 packet queued
+                             // if false, this stream is disabled, or passively
+                             // read (like subtitles)
+@@ -833,12 +837,57 @@
+     }
+ }
+ 
++static struct demux_packet *pop_held_video(struct demux_stream *ds)
++{
++    struct demux_packet *dp = ds->held_head;
++    ds->held_head = dp->next;
++    if (!ds->held_head)
++        ds->held_tail = NULL;
++    if (ds->held_key == dp)
++        ds->held_key = NULL;
++    ds->held_bytes -= demux_packet_estimate_total_size(dp);
++    dp->next = NULL;
++    return dp;
++}
++
++static void clear_held_video(struct demux_stream *ds)
++{
++    while (ds->held_head)
++        talloc_free(pop_held_video(ds));
++}
++
++static void hold_video_packet(struct demux_stream *ds, struct demux_packet *dp)
++{
++    if (dp->keyframe) {
++        // The demuxer is ahead of the audio device. Keep the previous and
++        // current GOP so the desired keyframe can precede the newest one.
++        while (ds->held_head && ds->held_head != ds->held_key)
++            talloc_free(pop_held_video(ds));
++        ds->held_key = dp;
++    }
++    size_t size = demux_packet_estimate_total_size(dp);
++    if (!ds->held_key || ds->held_bytes + size > 12 * 1024 * 1024) {
++        clear_held_video(ds);
++        ds->held_key = NULL;
++        talloc_free(dp);
++        return;
++    }
++    if (ds->held_tail)
++        ds->held_tail->next = dp;
++    else
++        ds->held_head = dp;
++    ds->held_tail = dp;
++    ds->held_bytes += size;
++}
++
+ // called locked, from user thread only
+ static void clear_reader_state(struct demux_internal *in,
+                                bool clear_back_state)
+ {
+-    for (int n = 0; n < in->num_streams; n++)
++    for (int n = 0; n < in->num_streams; n++) {
++        clear_held_video(in->streams[n]->ds);
+         ds_clear_reader_state(in->streams[n]->ds, clear_back_state);
++    }
+     in->warned_queue_overflow = false;
+     in->d_user->filepos = -1; // implicitly synchronized
+     in->blocked = false;
+@@ -2013,6 +2062,11 @@
+         in->demux_ts = ts;
+ 
+     struct demux_queue *queue = ds->queue;
++
++    if (ds->hold_video && !in->seeking) {
++        hold_video_packet(ds, dp);
++        return;
++    }
+ 
+     bool drop = !ds->selected || in->seeking || ds->sh->attached_picture;
+ 
+@@ -2418,6 +2472,8 @@
+ 
+ static void execute_seek(struct demux_internal *in)
+ {
++    for (int n = 0; n < in->num_streams; n++)
++        clear_held_video(in->streams[n]->ds);
+     int flags = in->seek_flags;
+     double pts = in->seek_pts;
+     in->eof = false;
+@@ -4000,6 +4056,52 @@
+     }
+ }
+ 
++static void seed_held_video(struct demux_stream *ds)
++{
++    // Transfer references before deselection drops the demuxer's current queue.
++    // Packets already read ahead may include the keyframe needed on a quick return.
++    struct demux_packet *previous = NULL, *last = NULL;
++    for (struct demux_packet *dp = ds->queue->head; dp; dp = dp->next) {
++        if (dp->is_cached) {
++            previous = last = NULL;
++        } else if (dp->keyframe) {
++            previous = last;
++            last = dp;
++        }
++    }
++    for (struct demux_packet *dp = previous ? previous : last; dp; dp = dp->next) {
++        struct demux_packet *ref = demux_copy_packet(ds->in->packet_pool, dp);
++        if (!ref) {
++            clear_held_video(ds);
++            return;
++        }
++        hold_video_packet(ds, ref);
++    }
++}
++
++static bool resume_held_video(struct demux_stream *ds, double pts)
++{
++    pts = MP_ADD_PTS(pts, -ds->in->ts_offset);
++    struct demux_packet *key = NULL;
++    if (pts != MP_NOPTS_VALUE && !ds->in->seeking && ds->held_tail &&
++        ds->held_tail->dts >= pts - 0.2) {
++        for (struct demux_packet *dp = ds->held_head; dp; dp = dp->next) {
++            if (dp->keyframe && dp->dts != MP_NOPTS_VALUE && dp->dts <= pts)
++                key = dp;
++        }
++    }
++    if (!key) {
++        clear_held_video(ds);
++        return false;
++    }
++    while (ds->held_head != key)
++        talloc_free(pop_held_video(ds));
++    MP_VERBOSE(ds->in, "Resume video from buffered GOP at %.3f for %.3f\n", key->dts, pts);
++    while (ds->held_head)
++        add_packet_locked(ds->sh, pop_held_video(ds));
++    return true;
++}
++
+ // Set whether the given stream should return packets.
+ // ref_pts is used only if the stream is enabled. Then it serves as approximate
+ // start pts for this stream (in the worst case it is ignored).
+@@ -4013,9 +4115,14 @@
+     if (ds->selected != selected) {
+         MP_VERBOSE(in, "%sselect track %d\n", selected ? "" : "de", stream->index);
+         ds->selected = selected;
++        ds->hold_video = !selected && ds->type == STREAM_VIDEO &&
++            !ds->sh->attached_picture &&
++            bstr_startswith0(bstr0(demuxer->filename), "biliring://");
++        if (ds->hold_video && !in->seeking && !ds->refreshing)
++            seed_held_video(ds);
+         update_stream_selection_state(in, ds);
+         in->tracks_switched = true;
+-        if (ds->selected)
++        if (ds->selected && !resume_held_video(ds, ref_pts))
+             refresh_track(in, stream, ref_pts);
+         if (in->threading) {
+             mp_cond_signal(&in->wakeup);
+@@ -4051,7 +4158,7 @@
+         return false;
+     bool r = false;
+     mp_mutex_lock(&stream->ds->in->lock);
+-    r = stream->ds->selected;
++    r = stream->ds->selected || stream->ds->hold_video;
+     mp_mutex_unlock(&stream->ds->in->lock);
+     return r;
+ }
+@@ -4531,6 +4638,7 @@
+     }
+     for (int n = 0; n < in->num_streams; n++) {
+         struct demux_stream *ds = in->streams[n]->ds;
++        r->total_bytes += ds->held_bytes;
+         if (ds->eager && !(!ds->queue->head && ds->eof) && !ds->ignore_eof) {
+             r->underrun |= !ds->reader_head && !ds->eof && !ds->still_image;
+             any_packets |= !!ds->reader_head;

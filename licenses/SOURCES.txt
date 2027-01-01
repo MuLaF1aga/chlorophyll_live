@@ -1,0 +1,14 @@
+chlorophyLive uses replaceable, dynamically linked Qt 6.8.3 and libmpv.
+Qt sources: https://download.qt.io/archive/qt/6.8/6.8.3/submodules/
+Qt configure/build instructions: https://doc.qt.io/qt-6.8/windows-building.html
+The accompanying Qt SPDX manifests identify the included third-party components.
+The media runtime is built with mpv v0.40.0, FFmpeg n7.1 and libplacebo v7.349.0.
+MEDIA-SOURCES.txt lists the upstream sources for all media DLLs. The supplied
+media-stack.sh and media-packages.lock identify the build flags and the MinGW
+packages. The local mpv patch permits EGL device discovery on the ANGLE client
+extension list. mpv is built with gpl=false. FFmpeg uses the LGPL configuration.
+To replace a library, close the player and place an ABI-compatible DLL of the
+same name beside chlorophyLive.exe. The player permits replacement and debugging.
+Brotli 1.1.0: https://github.com/google/brotli/tree/v1.1.0 (MIT, see LICENSE).
+QR-Code-generator 1.8.0: https://github.com/nayuki/QR-Code-generator/tree/v1.8.0 (MIT).
+Microsoft Visual C++ runtime: Microsoft Visual Studio redistributable components.

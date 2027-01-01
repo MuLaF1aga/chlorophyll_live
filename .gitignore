@@ -1,0 +1,71 @@
+# Local task worktrees
+/.worktrees/
+
+# Downloaded dependencies and generated builds
+.deps/
+build/
+out/
+dist/
+cmake-build-*/
+CMakeUserPresets.json
+/CMakeCache.txt
+/CMakeFiles/
+/cmake_install.cmake
+/CTestTestfile.cmake
+/Testing/
+/build.ninja
+/.ninja_*
+/compile_commands.json
+/*_autogen/
+
+# Local documentation
+/docs/
+
+# Visual Studio, Qt Creator and local tools
+.vs/
+.idea/
+.vscode/
+*.user
+*.user.*
+*.suo
+*.obj
+*.pdb
+*.ilk
+*.exe
+*.dll
+*.lib
+*.exp
+*.log
+*.dmp
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+Thumbs.db
+.DS_Store
+
+# Local credentials and signing certificates
+.env
+.env.*
+!.env.example
+*.pfx
+*.p12
+*.key
+*.dpapi
+
+# chlorophyLive portable profile, recordings and test output
+/portable.flag
+/data/
+/cache/
+/recordings/
+/screenshots/
+/config.toml
+/config.json
+/network.json
+session.state.json
+recovery.state.json
+library.db
+library.db-*
+*.flv
+*.dm.ndjson
+*.dm.dmidx

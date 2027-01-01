@@ -1,0 +1,10 @@
+* text=auto
+
+# MSYS2 Bash and git apply need LF even on Windows.
+*.sh text eol=lf
+*.patch text eol=lf
+*.cmd text eol=crlf
+
+*.7z binary
+*.ico binary
+*.png binary
